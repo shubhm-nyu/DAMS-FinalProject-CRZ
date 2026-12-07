@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NYC Congestion Pricing: Seasonally Normalized Subway Shift Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; }
+    #map { height: 100vh; width: 100vw; }
+    .control-panel {
+      position: absolute; top: 16px; left: 16px; z-index: 1000;
+      background: rgba(255, 255, 255, 0.96); padding: 16px 20px; border-radius: 10px;
+      width: 350px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); border: 1px solid #e2e8f0;
+    }
+    h2 { margin: 0 0 6px; font-size: 16px; color: #0f172a; }
+    p { margin: 0 0 12px; font-size: 12px; color: #475569; line-height: 1.4; }
+    .row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    button {
+      background: #2563eb; color: white; border: none; padding: 6px 12px;
+      border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 12px; flex-shrink: 0;
+    }
+    button:hover { background: #1d4ed8; }
+    .slider-wrap {
+      position: relative; flex: 1; display: flex; flex-direction: column; padding-bottom: 18px;
+    }
+    input[type="range"] {
+      width: 100%; margin: 0; cursor: pointer; position: relative; z-index: 2;
+    }
+    .toll-tick {
+      position: absolute; top: 18px; transform: translateX(-50%);
+      display: flex; flex-direction: column; align-items: center; pointer-events: none; z-index: 1;
+    }
+    .toll-tick-line {
+      width: 2px; height: 8px; background: #dc2626;
+    }
+    .toll-tick-label {
+      font-size: 9.5px; font-weight: 700; color: #dc2626; white-space: nowrap; margin-top: 1px;
+    }
+    select {
+      width: 100%; padding: 6px; border-radius: 6px; background: #f8fafc;
+      color: #0f172a; border: 1px solid #cbd5e1; font-size: 12px; margin-bottom: 8px;
+    }
+    .toggle-row {
+      display: flex; align-items: center; gap: 7px; font-size: 12px;
+      color: #334155; margin-bottom: 8px; cursor: pointer; user-select: none;
+    }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 4px;
+      font-size: 11px; font-weight: 600;
+    }
+    .pre { background: #e2e8f0; color: #334155; }
+    .post { background: #dc2626; color: #ffffff; }
+    .legend {
+      border-top: 1px solid #e2e8f0; padding-top: 8px; margin-top: 4px;
+      font-size: 11px; color: #475569; display: flex; flex-direction: column; gap: 5px;
+    }
+    .scale-bar {
+      height: 10px; border-radius: 4px; margin: 4px 0 2px;
+      background: linear-gradient(to right, #1d4ed8, #93c5fd, #f1f5f9, #fca5a5, #b91c1c);
+      border: 1px solid #cbd5e1;
+    }
+    .scale-labels { display: flex; justify-content: space-between; font-size: 10px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="control-panel">
+    <h2>Change in Subway Ridership over Time</h2>
+    <p>Normalized Percentage Change in CRZ entries vs. the same calendar month in 2024.</p>
+    
+    <div class="row" style="align-items: flex-start;">
+      <button id="playBtn">▶ Play</button>
+      <div class="slider-wrap">
+        <input type="range" id="timeSlider" min="0" max="1" step="1" value="0" />
+        <div id="tollTick" class="toll-tick" style="display: none;">
+          <div class="toll-tick-line"></div>
+          <span class="toll-tick-label">Jan '25 Toll</span>
+        </div>
+      </div>
+    </div>
+    
+    <div class="row" style="justify-content: space-between;">
+      <strong id="dateLabel" style="font-size: 15px;">Loading...</strong>
+      <span id="statusBadge" class="badge pre">Pre-Toll Baseline</span>
+    </div>
+
+    <select id="viewMode">
+      <option value="pct_change">Normalized YoY % Change vs. 2024 </option>
+      <option value="heatmap">CRZ-Bound Ridership Density Heatmap</option>
+    </select>
+
+    <select id="ringFilter">
+      <option value="ALL">All Subway Stations</option>
+      <option value="Border Ring">Border Stations</option>
+    </select>
+
+    <label class="toggle-row" id="subwayToggleRow" style="display: none;">
+      <input type="checkbox" id="subwayLinesToggle" checked />
+      <span>Show Service Lines</span>
+    </label>
+
+    <div class="legend">
+      <div><strong>CRZ-Bound Ridership compared to 2024:</strong></div>
+      <div class="scale-bar"></div>
+      <div class="scale-labels">
+        <span>-15% (Drop)</span>
+        <span>0% (Baseline)</span>
+        <span>+15%+ (Surge)</span>
+      </div>
+      <div style="margin-top:4px; display:flex; align-items:center; gap:6px;">
+        <span id="crzLegendSwatch" style="width:14px; height:8px; border:2px dashed #d97706; display:inline-block;"></span>
+        <span id="crzLegendText">Planned CRZ Boundary</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <span style="width:10px; height:10px; border-radius:50%; border:1.5px solid #0f172a; background:#f1f5f9; display:inline-block;"></span>
+        <span>Bold Outline = Border Station</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+  <script>
+    const nycBounds = L.latLngBounds([40.47, -74.30], [40.95, -73.65]);
+    const map = L.map('map', {
+      zoomControl: false, center: [40.745, -73.95], zoom: 12,
+      minZoom: 11, maxZoom: 17, maxBounds: nycBounds, maxBoundsViscosity: 1.0
+    });
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+    // Explicit z-index panes: CRZ (350) < Service Lines (410) < Stations (620)
+    map.createPane('crzPane');
+    map.getPane('crzPane').style.zIndex = 350;
+    map.createPane('subwayPane');
+    map.getPane('subwayPane').style.zIndex = 410;
+    map.createPane('stationPane');
+    map.getPane('stationPane').style.zIndex = 620;
+
+    L.tileLayer('https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png?key=cb1_5coh_1_d4ca7d7db99d25694e75a656', {
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO | Data: MTA & NYC DOT',
+      maxZoom: 19
+    }).addTo(map);
+
+    let allData = [];
+    let baseByStationMonth = {};
+    let months = [];
+    let stationLayers = L.layerGroup().addTo(map);
+    let crzLayer = null;
+    let subwayLinesLayer = null;
+    let heatLayer = null;
+    let timer = null;
+
+    function getSubwayLineColor(props) {
+      const rt = String(props.rt_symbol || props.service || props.route_id || props.name || '').toUpperCase();
+      if (/[123]/.test(rt)) return '#EE352E';
+      if (/[456]/.test(rt)) return '#00933C';
+      if (/7/.test(rt))     return '#B933AD';
+      if (/[ACE]/.test(rt)) return '#0039A6';
+      if (/[BDFM]/.test(rt)) return '#FF6319';
+      if (/[NQRW]/.test(rt)) return '#FCCC0A';
+      if (/G/.test(rt))     return '#6CBE45';
+      if (/[JZ]/.test(rt))  return '#996633';
+      if (/L/.test(rt))     return '#A7A9AC';
+      return '#64748b';
+    }
+
+    // Load local subway_lines.geojson beneath stations, with no tooltips
+    fetch('subway_lines.geojson')
+      .then(res => {
+        if (!res.ok) throw new Error('No local subway_lines.geojson');
+        return res.json();
+      })
+      .then(geojson => {
+        subwayLinesLayer = L.geoJSON(geojson, {
+          pane: 'subwayPane',
+          interactive: false,
+          style: feature => ({
+            color: getSubwayLineColor(feature.properties || {}),
+            weight: map.getZoom() >= 14 ? 3.2 : 2.0,
+            opacity: 0.72
+          })
+        }).addTo(map);
+        document.getElementById('subwayToggleRow').style.display = 'flex';
+      })
+      .catch(() => {});
+
+    document.getElementById('subwayLinesToggle').addEventListener('change', e => {
+      if (!subwayLinesLayer) return;
+      if (e.target.checked) {
+        subwayLinesLayer.addTo(map);
+      } else {
+        map.removeLayer(subwayLinesLayer);
+      }
+    });
+
+    function classifyRing(st) {
+      if (st.ring === 'Inside CRZ' || st.zone === 'Inside CRZ') return 'Inside CRZ';
+
+      const lat = Number(st.origin_latitude);
+      const lon = Number(st.origin_longitude);
+
+      const eastRiverWestChannel = -73.968 + (lat - 40.755) * 0.58;
+      const isManhattan = (lat > 40.755) && (lon < eastRiverWestChannel);
+
+      const edgePoints = [
+        [40.768, -73.982],
+        [40.763, -73.967],
+        [40.750, -73.968],
+        [40.735, -73.974],
+        [40.713, -73.988],
+        [40.703, -74.012]
+      ];
+      let minMiles = Infinity;
+      edgePoints.forEach(([elat, elon]) => {
+        const dLat = (lat - elat) * 69.0;
+        const dLon = (lon - elon) * 52.3;
+        const dist = Math.sqrt(dLat * dLat + dLon * dLon);
+        if (dist < minMiles) minMiles = dist;
+      });
+
+      if (isManhattan) {
+        return minMiles <= 1.0 ? 'Border Ring' : 'Outer Boroughs';
+      }
+      return minMiles <= 2.25 ? 'Border Ring' : 'Outer Boroughs';
+    }
+
+    // 1. Load ArcGIS CRZ Boundary GeoJSON (non-clickable so stations inside CRZ click cleanly)
+    fetch('crz_boundary.geojson')
+      .then(res => res.json())
+      .then(geojson => {
+        crzLayer = L.geoJSON(geojson, {
+          pane: 'crzPane',
+          interactive: false,
+          style: {
+            color: '#d97706',
+            weight: 2.5,
+            dashArray: '6, 8',
+            fillColor: '#f59e0b',
+            fillOpacity: 0.03
+          }
+        }).addTo(map);
+        if (months.length > 0) renderMonth(+document.getElementById('timeSlider').value);
+      });
+
+    // 2. Load Pre-Aggregated O-D Ridership JSON & Build Same-Month 2024 Baseline
+    fetch('od_timelapse.json')
+      .then(res => res.json())
+      .then(data => {
+        allData = data.map(d => {
+          const rawYm = String(d.ym || '').trim();
+          const match = rawYm.match(/(\d{4})\D+(\d{1,2})/);
+          const yr = Number(d.year) || (match ? Number(match[1]) : 2024);
+          const mo = Number(d.month) || (match ? Number(match[2]) : 1);
+          const cleanYm = `${yr}-${String(mo).padStart(2, '0')}`;
+          const sortKey = yr * 100 + mo;
+          return {
+            ...d,
+            cleanYm: cleanYm,
+            year: yr,
+            month: mo,
+            sortKey: sortKey,
+            crz_bound_riders: Number(d.crz_bound_riders) || 0,
+            computed_ring: classifyRing(d)
+          };
+        });
+
+        allData.filter(d => d.year === 2024).forEach(d => {
+          const key = `${d.origin_station_complex_id}_${d.month}`;
+          baseByStationMonth[key] = d.crz_bound_riders;
+        });
+
+        const monthMap = new Map();
+        allData.forEach(d => {
+          if (!monthMap.has(d.cleanYm)) monthMap.set(d.cleanYm, d.sortKey);
+        });
+        months = [...monthMap.entries()]
+          .sort((a, b) => a[1] - b[1])
+          .map(entry => entry[0]);
+
+        const slider = document.getElementById('timeSlider');
+        slider.min = 0;
+        slider.max = Math.max(0, months.length - 1);
+        slider.step = 1;
+        slider.value = 0;
+
+        // Position CRZ Toll Launch tick mark at 2025-01
+        const launchIdx = months.findIndex(m => monthMap.get(m) >= 202501);
+        if (launchIdx >= 0 && months.length > 1) {
+          const pctPos = (launchIdx / (months.length - 1)) * 100;
+          const tick = document.getElementById('tollTick');
+          tick.style.left = `calc(${pctPos}% + ${8 - pctPos * 0.16}px)`;
+          tick.style.display = 'flex';
+        }
+
+        renderMonth(0);
+      });
+
+    function getDivergingColor(pct) {
+      if (pct >= 15) return '#b91c1c';
+      if (pct >= 7)  return '#ef4444';
+      if (pct >= 2)  return '#fca5a5';
+      if (pct <= -15) return '#1d4ed8';
+      if (pct <= -7)  return '#3b82f6';
+      if (pct <= -2)  return '#93c5fd';
+      return '#e2e8f0';
+    }
+
+    function getZoomScale() {
+      const z = map.getZoom();
+      if (z <= 12) return 1.0;
+      return 1.0 + (z - 12) * 0.22;
+    }
+
+    function renderMonth(idx) {
+      const ym = months[idx];
+      if (!ym) return;
+
+      const mode = document.getElementById('viewMode').value;
+      const ringFilter = document.getElementById('ringFilter').value;
+      const zoomScale = getZoomScale();
+
+      let slice = allData.filter(d => d.cleanYm === ym);
+      const isTollActive = slice.length > 0 ? slice[0].sortKey >= 202501 : ym >= '2025-01';
+
+      document.getElementById('dateLabel').textContent = ym;
+
+      const badge = document.getElementById('statusBadge');
+      const swatch = document.getElementById('crzLegendSwatch');
+      const legendText = document.getElementById('crzLegendText');
+
+      if (isTollActive) {
+        badge.textContent = 'CRZ Active ($9 charge)';
+        badge.className = 'badge post';
+        if (crzLayer) {
+          crzLayer.setStyle({
+            color: '#d97706',
+            weight: 2.5,
+            dashArray: null,
+            fillColor: '#f59e0b',
+            fillOpacity: 0.14
+          });
+        }
+        swatch.style.border = '2px solid #d97706';
+        swatch.style.background = 'rgba(245, 158, 11, 0.25)';
+        legendText.textContent = 'Active Congestion Relief Zone';
+      } else {
+        badge.textContent = 'Pre-Toll';
+        badge.className = 'badge pre';
+        if (crzLayer) {
+          crzLayer.setStyle({
+            color: '#d97706',
+            weight: 2.5,
+            dashArray: '6, 8',
+            fillColor: '#f59e0b',
+            fillOpacity: 0.03
+          });
+        }
+        swatch.style.border = '2px dashed #d97706';
+        swatch.style.background = 'transparent';
+        legendText.textContent = 'Planned CRZ Boundary (Pre-Toll)';
+      }
+
+      stationLayers.clearLayers();
+      if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
+
+      if (ringFilter === 'Border Ring') {
+        slice = slice.filter(d => d.computed_ring === 'Border Ring');
+      }
+
+      if (mode === 'heatmap') {
+        const heatPoints = slice.map(st => [
+          st.origin_latitude,
+          st.origin_longitude,
+          Math.min(1, st.crz_bound_riders / 12000)
+        ]);
+        heatLayer = L.heatLayer(heatPoints, { radius: 24, blur: 18, maxZoom: 14 }).addTo(map);
+      } else {
+        slice.sort((a, b) => (a.computed_ring === 'Border Ring' ? 1 : 0) - (b.computed_ring === 'Border Ring' ? 1 : 0));
+
+        slice.forEach(st => {
+          const key = `${st.origin_station_complex_id}_${st.month}`;
+          const base = baseByStationMonth[key] || st.crz_bound_riders;
+          const pct = base > 0 ? ((st.crz_bound_riders - base) / base) * 100 : 0;
+          const isBorder = st.computed_ring === 'Border Ring';
+          const refYearLabel = st.year === 2024 ? '2024 Baseline Month' : `vs. 2024-${String(st.month).padStart(2, '0')}`;
+          const baseRadius = isBorder ? 6.5 : 4.8;
+
+          L.circleMarker([st.origin_latitude, st.origin_longitude], {
+            pane: 'stationPane',
+            radius: baseRadius * zoomScale,
+            fillColor: getDivergingColor(pct),
+            color: isBorder ? '#0f172a' : '#475569',
+            weight: (isBorder ? 1.5 : 0.7) * Math.min(1.4, zoomScale),
+            fillOpacity: 0.94
+          })
+          .bindPopup(`
+            <strong>${st.origin_station_complex_name}</strong><br>
+            Zone: <b>${st.computed_ring}</b><br>
+            Month: ${ym} (${refYearLabel})<br>
+            CRZ-Bound Riders: <b>${st.crz_bound_riders.toLocaleString()}</b>
+            (<b>${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%</b>)
+          `)
+          .addTo(stationLayers);
+        });
+      }
+    }
+
+    const slider = document.getElementById('timeSlider');
+    const playBtn = document.getElementById('playBtn');
+    slider.addEventListener('input', e => renderMonth(+e.target.value));
+    slider.addEventListener('change', e => renderMonth(+e.target.value));
+    document.getElementById('viewMode').addEventListener('change', () => renderMonth(+slider.value));
+    document.getElementById('ringFilter').addEventListener('change', () => renderMonth(+slider.value));
+
+    map.on('zoomend', () => {
+      if (subwayLinesLayer) {
+        subwayLinesLayer.setStyle({ weight: map.getZoom() >= 14 ? 3.2 : 2.0 });
+      }
+      renderMonth(+slider.value);
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (timer) {
+        clearInterval(timer); timer = null; playBtn.textContent = '▶ Play';
+      } else {
+        playBtn.textContent = '❚❚ Pause';
+        timer = setInterval(() => {
+          let next = (+slider.value + 1) % months.length;
+          slider.value = next;
+          renderMonth(next);
+        }, 700);
+      }
+    });
+  </script>
+</body>
+</html>
