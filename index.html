@@ -135,11 +135,11 @@
     map.createPane('stationPane');
     map.getPane('stationPane').style.zIndex = 620;
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=cb1_5coh_1_d4ca7d7db99d25694e75a656', {
       attribution: '&copy; OpenStreetMap contributors &copy; CARTO | Data: MTA & NYC DOT',
       subdomains: 'abcd',
       maxZoom: 19
-    }).addTo(map);
+    }).addTo(map)
 
     let allData = [];
     let baseByStationMonth = {};
